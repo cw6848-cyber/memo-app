@@ -59,6 +59,14 @@ dialog select{background:var(--pan);border:1px solid var(--line);border-radius:1
 .small{font-size:12.5px;color:var(--mut);line-height:1.55}
 .small a{font-weight:600}
 .okmsg{font-size:13px}
+.autoSum{display:flex;align-items:center;gap:8px;margin:10px 0 0;color:var(--ink);font-size:14px;font-weight:500}
+.autoSum input{width:18px;height:18px;accent-color:var(--acc)}
+.steps{display:flex;gap:8px;margin-top:10px;font-size:13px}
+.steps span{flex:1;text-align:center;padding:6px;border-radius:8px;background:var(--soft);color:var(--mut)}
+.steps span.on{background:var(--accbg);color:var(--acc);font-weight:600}
+.steps span.ok{color:var(--ok)}
+@media (pointer:coarse){.pcOnly{display:none!important}}
+.gone{display:none!important}
 </style>
 </head>
 <body>
@@ -173,11 +181,13 @@ audio{width:100%;margin-top:10px}
    <input type="file" id="file" accept="audio/*,video/*" hidden>
    <audio id="player" controls hidden></audio>
    <div class="row" id="fileBtns" hidden>
-    <button id="aiTx" class="pri" style="flex:1">AI로 글자 변환 (Gemini)</button>
-    <button id="playTx">▶ 재생하며 받아쓰기</button>
+    <button id="aiTx" class="pri" style="flex:1">녹음으로 회의록 만들기</button>
+    <button id="playTx" class="ghost pcOnly">▶ 재생하며 받아쓰기</button>
     <button id="stopTx" class="ghost" hidden>■ 멈춤</button>
    </div>
-   <p class="note" id="fileNote">Gemini 키를 넣었다면 ‘AI로 글자 변환’이 가장 정확해요(파일 50MB까지, 1시간 회의 녹음 정도). Claude 키만 있으면 ‘재생하며 받아쓰기’로 스피커 소리를 마이크로 받아 적어요.</p>
+   <label class="autoSum"><input type="checkbox" id="autoSum" checked> 글자로 바꾼 뒤 회의록 요점정리까지 자동으로</label>
+   <div class="steps" id="steps" hidden><span id="st1">① 녹음 듣고 받아 적기</span><span id="st2">② 요점 정리</span></div>
+   <p class="note" id="fileNote">Gemini가 녹음 파일 전체를 한 번에 듣고 받아 적은 뒤, 요점·결정사항·실행항목까지 정리해요. 파일 50MB(1시간 녹음 정도)까지 되고 Gemini 키(무료)가 필요해요.</p>
   </div>
 
   <div class="pane" id="pPhoto">
@@ -522,22 +532,43 @@ function audioMime(f){
   const e=(f.name.split('.').pop()||'').toLowerCase();
   return {mp3:'audio/mp3',m4a:'audio/mp4',mp4:'audio/mp4',wav:'audio/wav',aac:'audio/aac',ogg:'audio/ogg',webm:'audio/webm',flac:'audio/flac',amr:'audio/amr','3gp':'audio/3gpp'}[e]||'audio/mpeg';
 }
+function step(n,state){const e=$('st'+n);e.className=state||'';}
+async function runSummary(){
+  // 회의록 정리 버튼과 같은 처리를 기다렸다가 결과를 돌려줌
+  $('sumBtn').click();
+  await new Promise(r=>{const t=setInterval(()=>{if(!$('sumBtn').disabled){clearInterval(t);r()}},300)});
+  return /완료/.test($('sumNote').textContent);
+}
 $('aiTx').addEventListener('click',async()=>{
   if(!audioFile)return;
-  if(!cfg.kGem){$('fileNote').textContent='녹음 파일 글자 변환은 Gemini API 키가 필요해요. ⚙ 설정에서 넣어 주세요.';return}
+  if(!cfg.kGem){$('fileNote').innerHTML='녹음 파일을 읽으려면 <b>Gemini API 키</b>(무료)가 필요해요. ⚙ 설정에서 넣어 주세요. 키 없이 쓰려면 갤럭시 음성 녹음 앱의 ‘텍스트 변환’ 결과를 ‘붙여넣기’ 탭에 넣으세요.';return}
   if(audioFile.size>50*1048576){$('fileNote').textContent='50MB가 넘는 파일은 한 번에 보낼 수 없어요. 녹음 앱에서 나눠 저장하거나 음질을 낮춰 주세요.';return}
-  $('aiTx').disabled=true;$('fileNote').textContent='파일을 보내고 글자로 바꾸는 중… (1시간 녹음은 1~3분 걸려요)';
+  if(mode)stopDict();player.pause();
+  const auto=$('autoSum').checked;
+  $('aiTx').disabled=true;$('steps').hidden=false;step(1,'on');step(2,'');$('st2').style.display=auto?'':'none';
+  const mb=audioFile.size/1048576;
+  $('fileNote').textContent=`① 녹음 파일(${mb.toFixed(1)}MB)을 보내고 받아 적는 중… 1시간 녹음은 1~3분 걸려요. 화면을 끄지 말고 기다려 주세요.`;
   try{
     const b64=await toB64(audioFile);
-    const r=await ai({prov:'gemini',audio:{mime:audioMime(audioFile),b64},maxOut:65536,text:`이 파일은 조선소(선박 건조·의장·기관 설치) 현장 회의 녹음이다. 들리는 말을 한국어로 빠짐없이 받아 적어라.
-- 말하는 사람이 바뀌면 줄을 바꾸고 '화자1:', '화자2:'처럼 표시하라. 이름이 불리면 이름을 써도 된다.
-- 몇 분마다 [00:05] 같은 대략적인 시각을 줄 앞에 붙여라.
-- 호선 번호, 장비명, 숫자, 날짜는 들리는 그대로 적고, 안 들리는 부분은 [안 들림]으로 표시하라. 지어내지 마라.
+    const r=await ai({prov:'gemini',audio:{mime:audioMime(audioFile),b64},maxOut:65536,text:`이 파일은 조선소(선박 건조·의장·기관 설치) 현장 회의 녹음이다. 녹음 전체를 처음부터 끝까지 듣고 한국어로 받아 적어라.
+- 짧게 끊지 말고, 한 사람이 이어서 한 말은 한 문단으로 묶어라.
+- 말하는 사람이 바뀔 때만 줄을 바꾸고 '화자1:', '화자2:'처럼 표시하라. 이름이 불리면 이름을 써도 된다.
+- 2~3분마다 문단 앞에 [00:05] 같은 대략적인 시각을 붙여라.
+- '음', '어' 같은 군말과 같은 말 반복은 빼고, 호선 번호·장비명·숫자·날짜는 들리는 그대로 적어라. 안 들리는 부분은 [안 들림]으로 표시하고 지어내지 마라.
 - 요약하지 말고 받아 적기만 하라. 다른 설명은 쓰지 마라.`});
-    if(!r.text.trim())throw new Error('글자를 얻지 못했어요.');
-    append(`\n\n[녹음: ${audioFile.name}]\n${r.text.trim()}\n`);
-    $('fileNote').textContent=r.cut?'녹음이 길어 끝부분이 잘렸을 수 있어요. 파일을 나눠 다시 변환해 주세요.':'변환 완료. 회의 원문에 추가했어요. 틀린 호선 번호·장비명은 고친 뒤 정리하세요.';
-  }catch(e){$('fileNote').textContent='변환 실패: '+e.message}
+    const t=(r.text||'').trim();
+    if(!t)throw new Error('녹음에서 말소리를 찾지 못했어요.');
+    append(`\n\n[녹음: ${audioFile.name}]\n${t}\n`);
+    step(1,'ok');
+    if(r.cut)$('fileNote').textContent='녹음이 길어 받아쓰기 끝부분이 잘렸을 수 있어요. 파일을 30~40분 단위로 나눠 다시 해 보세요.';
+    if(auto){
+      step(2,'on');$('fileNote').textContent='② 받아 적은 내용으로 요점을 정리하는 중…';
+      const ok=await runSummary();
+      step(2,ok?'ok':'');
+      $('fileNote').textContent=ok?'완료. 아래 ‘회의록’에서 요점·결정사항·실행항목을 확인하세요. 받아쓴 전체 내용은 회의 원문 칸에 있어요.':'받아쓰기는 끝났지만 요점정리에 실패했어요. ‘회의록으로 정리’를 다시 눌러 주세요.';
+      if(ok)$('minutes').scrollIntoView({behavior:'smooth',block:'start'});
+    }else if(!r.cut)$('fileNote').textContent='받아쓰기 완료. 회의 원문에 추가했어요. 틀린 호선 번호·장비명을 고친 뒤 ‘회의록으로 정리’를 누르세요.';
+  }catch(e){step(1,'');$('fileNote').textContent='실패: '+e.message}
   $('aiTx').disabled=false;
 });
 
@@ -716,6 +747,7 @@ addEventListener('beforeinstallprompt',e=>{e.preventDefault();instEvt=e;$('instA
 addEventListener('appinstalled',()=>{$('instApp').hidden=true;instEvt=null});
 $('instApp').addEventListener('click',async()=>{if(!instEvt)return;instEvt.prompt();try{await instEvt.userChoice}catch(e){}instEvt=null;$('instApp').hidden=true});
 
+if(matchMedia('(pointer:coarse)').matches||/Android|iPhone|iPad/i.test(navigator.userAgent))$('playTx').classList.add('gone');
 /* ---------- boot ---------- */
 memos=lsLoad();if(!memos.length)memos.push(blank());
 open([...memos].sort((a,b)=>b.updated-a.updated)[0]);renderExt();saveCfg();
